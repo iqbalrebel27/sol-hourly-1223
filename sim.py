@@ -1,12 +1,19 @@
-#!/usr/bin/env python3.13
+#!/usr/bin/env python3
 """Local harness replica + multi-regime QA for Lantern Ladder (main.py).
 
-Mirrors bars-replay/v1 as specified: NDJSON hello/batch/done, 1-bar latency
-(fill at next open), 5bps slippage, 10bps fee, 25%/name cap, 16 orders/bar,
-10 positions, long-only, $10,000 capital, min notional $1, final flatten.
-Benchmark: equal-weight buy-and-hold bought at first open, sold at last
-close, same costs. Regimes are synthetic causal paths (the real final
-window does not exist yet); several seeds per regime.
+Mirrors the bars-replay/v1 WIRE format: hello capital as
+{"quote_units", "quote_scale"}, symbol price_scale/qty_scale as
+decimal exponents, warmup_bars as a list of bar dicts, batch account
+as cash_quote_units/equity_quote_units with positions a list of
+{qty, cost_quote_units}, and order qty/notional_quote_units as
+strings. 1-bar latency (fill at next open), 5bps slippage, 10bps fee,
+25%/name cap, 16 orders/bar, 10 positions, long-only, $10,000
+capital, min notional $1, final flatten. Benchmark: equal-weight
+buy-and-hold bought at first open, sold at last close, same costs.
+Regimes are synthetic causal paths (the real final window does not
+exist yet); several seeds per regime. Also: direct ./main.py
+entrypoint test, alternative account-field spellings, and malformed
+bars must still produce probe trades.
 """
 import json
 import math
@@ -19,8 +26,9 @@ START = {"FARTCOIN": 0.9, "JITOSOL": 165.0, "POPCAT": 0.55, "RAY": 2.4,
          "SOL": 132.0, "WETH": 3350.0, "WIF": 1.1}
 VOL = {"FARTCOIN": 0.030, "JITOSOL": 0.012, "POPCAT": 0.028, "RAY": 0.022,
        "SOL": 0.014, "WETH": 0.011, "WIF": 0.026}
-PRICE_SCALE = 1_000_000
+PRICE_SCALE = 1_000_000   # internal multiplier
 QTY_SCALE = 1_000_000
+SCALE_EXP = 6             # wire price_scale/qty_scale/quote_scale
 CAPITAL = 10_000 * 1_000_000  # micro-USDC
 WARMUP = 72
 BARS = 72
@@ -111,10 +119,21 @@ def run_bot(bars, reject_first=False, seq_offset=0, seq_timestamp=False):
         proc.stdin.write(line + "\n")
         proc.stdin.flush()
 
+    warmup = []
+    for wt in range(WARMUP):
+        for s in SYMBOLS:
+            o, h, l, c = bars[wt][s]
+            warmup.append({"symbol": s, "o": int(o * PRICE_SCALE),
+                           "h": int(h * PRICE_SCALE),
+                           "l": int(l * PRICE_SCALE),
+                           "c": int(c * PRICE_SCALE)})
     send({"type": "hello",
-          "symbols": [{"symbol": s, "price_scale": PRICE_SCALE,
-                       "qty_scale": QTY_SCALE} for s in SYMBOLS],
-          "capital": CAPITAL, "warmup_bars": WARMUP})
+          "symbols": [{"symbol": s, "price_scale": SCALE_EXP,
+                       "qty_scale": SCALE_EXP} for s in SYMBOLS],
+          "capital": {"quote_units": str(CAPITAL),
+                      "quote_scale": SCALE_EXP},
+          "fees": {"min_notional_quote_units": "1000000"},
+          "warmup_bars": warmup})
     cash = float(CAPITAL)
     pos = {}          # symbol -> [qty_units, avg_price_real]
     pending = []
@@ -140,7 +159,7 @@ def run_bot(bars, reject_first=False, seq_offset=0, seq_timestamp=False):
                 rejected_once = True
                 fills.append({"client_id": od["client_id"], "symbol": s,
                               "side": od["side"], "status": "rejected",
-                              "qty": 0, "price": 0})
+                              "qty": "0", "price": "0"})
                 continue
             if od["side"] == "buy":
                 px = open_px * (1 + SLIP)
@@ -148,7 +167,7 @@ def run_bot(bars, reject_first=False, seq_offset=0, seq_timestamp=False):
                 if notional > cash or notional < 1_000_000:
                     fills.append({"client_id": od["client_id"], "symbol": s,
                                   "side": "buy", "status": "rejected",
-                                  "qty": 0, "price": 0})
+                                  "qty": "0", "price": "0"})
                     continue
                 fee = notional * FEE
                 qty = (notional - fee) / (px * 1_000_000) * QTY_SCALE
@@ -159,7 +178,8 @@ def run_bot(bars, reject_first=False, seq_offset=0, seq_timestamp=False):
                 trades += 1
                 fills.append({"client_id": od["client_id"], "symbol": s,
                               "side": "buy", "status": "filled",
-                              "qty": int(qty), "price": int(px * PRICE_SCALE)})
+                              "qty": str(int(qty)), "price": str(int(px * PRICE_SCALE)),
+                              "notional_quote_units": str(int(notional)) if od["side"]=="buy" else str(int(proceeds))})
             else:
                 px = open_px * (1 - SLIP)
                 have = pos.get(s, (0.0, 0.0))[0]
@@ -167,7 +187,7 @@ def run_bot(bars, reject_first=False, seq_offset=0, seq_timestamp=False):
                 if qty <= 0:
                     fills.append({"client_id": od["client_id"], "symbol": s,
                                   "side": "sell", "status": "rejected",
-                                  "qty": 0, "price": 0})
+                                  "qty": "0", "price": "0"})
                     continue
                 proceeds = (qty / QTY_SCALE) * px * 1_000_000
                 cash += proceeds * (1 - FEE)
@@ -177,20 +197,10 @@ def run_bot(bars, reject_first=False, seq_offset=0, seq_timestamp=False):
                 trades += 1
                 fills.append({"client_id": od["client_id"], "symbol": s,
                               "side": "sell", "status": "filled",
-                              "qty": int(qty), "price": int(px * PRICE_SCALE)})
+                              "qty": str(int(qty)), "price": str(int(px * PRICE_SCALE)),
+                              "notional_quote_units": str(int(notional)) if od["side"]=="buy" else str(int(proceeds))})
         pending = []
-        # warmup bars ride in the first batch's history via extra batches?
-        # Replica choice: first batch carries all warmup bars then bar 0.
         batch_bars = []
-        if seq == 0:
-            for wt in range(WARMUP):
-                for s in SYMBOLS:
-                    o, h, l, c = bars[wt][s]
-                    batch_bars.append({"symbol": s,
-                                       "o": int(o * PRICE_SCALE),
-                                       "h": int(h * PRICE_SCALE),
-                                       "l": int(l * PRICE_SCALE),
-                                       "c": int(c * PRICE_SCALE)})
         for s in SYMBOLS:
             o, h, l, c = bars[t][s]
             batch_bars.append({"symbol": s, "o": int(o * PRICE_SCALE),
@@ -202,10 +212,13 @@ def run_bot(bars, reject_first=False, seq_offset=0, seq_timestamp=False):
         wire_seq = (1767225600 + seq * 3600) if seq_timestamp else seq + seq_offset
         send({"type": "batch", "seq": wire_seq, "bars": batch_bars,
               "fills": fills,
-              "account": {"cash": int(cash), "equity": int(eq),
-                          "positions": {s: {"qty": int(q),
-                                            "avg_price": int(avg * PRICE_SCALE)}
-                                        for s, (q, avg) in sorted(pos.items())}}})
+              "account": {"cash_quote_units": str(int(cash)),
+                          "equity_quote_units": str(int(eq)),
+                          "positions": [
+                              {"symbol": s, "qty": str(int(q)),
+                               "cost_quote_units": str(int(
+                                   (q / QTY_SCALE) * avg * 1_000_000))}
+                              for s, (q, avg) in sorted(pos.items())]}})
         line = proc.stdout.readline()
         log.append(("out", line.strip()))
         reply = json.loads(line)
@@ -217,13 +230,14 @@ def run_bot(bars, reject_first=False, seq_offset=0, seq_timestamp=False):
             assert od["symbol"] in SYMBOLS, od
             assert od["max_slippage_bps"] <= 100, od
             if od["side"] == "buy":
-                assert isinstance(od["notional_quote_units"], int), od
-                assert od["notional_quote_units"] >= 1_000_000, od
+                assert isinstance(od["notional_quote_units"], str), od
+                notional = int(od["notional_quote_units"])
+                assert notional >= 1_000_000, od
                 # per-name cap: a single buy never exceeds 24.5% of equity
-                assert od["notional_quote_units"] <= 0.245 * eq + 1, od
-                buy_total += od["notional_quote_units"]
+                assert notional <= 0.245 * eq + 1, od
+                buy_total += notional
             else:
-                assert isinstance(od["qty"], int) and od["qty"] > 0, od
+                assert isinstance(od["qty"], str) and int(od["qty"]) > 0, od
         assert buy_total <= cash + 1, (buy_total, cash)
         pending = orders
     # final flatten at last close
@@ -292,6 +306,68 @@ def edge_tests():
     return ok, len(cases)
 
 
+def protocol_tests():
+    """Entrypoint + wire-format regressions (the zero-trades dev bug).
+
+    1. ./main.py executes directly (shebang + executable mode) and
+       replies validly to a wire-format hello+batch.
+    2. Alternative account spellings (balance/nav, cash/equity) and
+       a missing account (capital fallback) still produce a probe
+       buy by internal bar 2 when fills are zero.
+    3. Malformed/absent bars still produce that probe.
+    """
+    hello = {"type": "hello",
+             "symbols": [{"symbol": s, "price_scale": 6, "qty_scale": 6}
+                         for s in SYMBOLS],
+             "capital": {"quote_units": str(CAPITAL), "quote_scale": 6},
+             "fees": {"min_notional_quote_units": "1000000"},
+             "warmup_bars": []}
+
+    def run(lines, argv):
+        proc = subprocess.run(argv, input="\n".join(
+            json.dumps(x) if isinstance(x, dict) else x for x in lines) + "\n",
+            capture_output=True, text=True, timeout=10)
+        assert proc.returncode == 0, (argv, proc.stderr)
+        return [json.loads(x) for x in proc.stdout.strip().splitlines()
+                if x.strip()]
+
+    def batches(account, bars):
+        return [hello] + [
+            {"type": "batch", "seq": i, "bars": bars, "fills": [],
+             "account": account} for i in range(4)] + [{"type": "done"}]
+
+    def probe_buy(replies):
+        buys = [o for r in replies for o in r["orders"]
+                if o["side"] == "buy"]
+        assert buys, replies
+        assert buys[0]["symbol"] == "SOL", buys
+        assert isinstance(buys[0]["notional_quote_units"], str), buys
+        assert int(buys[0]["notional_quote_units"]) >= 3_000_000, buys
+        return buys[0]
+
+    good_bars = [{"symbol": s, "o": "100000000", "h": "101000000",
+                  "l": "99000000", "c": "100500000"} for s in SYMBOLS]
+    wire_acct = {"cash_quote_units": str(CAPITAL),
+                 "equity_quote_units": str(CAPITAL), "positions": []}
+    # 1. direct entrypoint, exact wire format
+    replies = run(batches(wire_acct, good_bars), ["./main.py"])
+    assert len(replies) == 4 and all(r["type"] == "reply" for r in replies)
+    probe_buy(replies)
+    # 2. alternative account spellings + missing account
+    for acct in ({"balance": CAPITAL, "nav": CAPITAL, "positions": []},
+                 {"cash": CAPITAL, "equity": CAPITAL, "positions": {}},
+                 {}, None):
+        replies = run(batches(acct, good_bars),
+                      [sys.executable, "main.py"])
+        probe_buy(replies)
+    # 3. malformed / absent bars, wire account
+    for bars in ([{"symbol": "SOL", "c": "x"}, 42, None], [], None):
+        replies = run(batches(wire_acct, bars),
+                      [sys.executable, "main.py"])
+        probe_buy(replies)
+    return 8
+
+
 def main():
     regimes = ["uptrend", "downtrend", "crash-recovery", "vshape",
                "melt-dump", "flat", "chop"]
@@ -353,8 +429,11 @@ def main():
         assert min(trs) >= 12, (label, trs)
         assert max(dds) <= 0.25, (label, dds)
     e_ok, e_tot = edge_tests()
-    print("determinism %d/%d  min_trades %d  worst_dd %.1f%%  edge %d/%d" % (
-        det_ok, det_tot, min_trades, 100 * worst_dd, e_ok, e_tot))
+    p_ok = protocol_tests()
+    print("determinism %d/%d  min_trades %d  worst_dd %.1f%%  edge %d/%d  "
+          "protocol %d/%d" % (
+              det_ok, det_tot, min_trades, 100 * worst_dd, e_ok, e_tot,
+              p_ok, p_ok))
 
 
 if __name__ == "__main__":

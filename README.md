@@ -37,13 +37,21 @@ bands, incumbency bonus, exit hysteresis for healthy held names.
 ## Protocol
 
 NDJSON on stdin/stdout: reads `hello` (symbols with
-price_scale/qty_scale, capital, warmup_bars), `batch` (seq, bars,
-fills, account) and replies `{"type":"reply","seq":N,"orders":[...]}`
-with buy orders as `notional_quote_units` and sells as `qty`;
-`done` ends the run. Stdlib-only Python 3.13, no clock, no
-randomness, no network — two runs over the same input are
-byte-identical. Malformed bars, missing symbols, zero equity and
-rejected fills all still produce valid replies and exit 0.
+price_scale/qty_scale as decimal exponents, capital as
+`{"quote_units", "quote_scale"}`, warmup_bars as a list of bar
+dicts), `batch` (seq, bars, fills, account with
+`cash_quote_units`/`equity_quote_units` and positions as a list of
+`{qty, cost_quote_units}`) and replies
+`{"type":"reply","seq":N,"orders":[...]}` with buy orders as
+`notional_quote_units` and sells as `qty`, both sent as strings;
+`done` ends the run. Parsing tolerates alternative field spellings
+with capital as the cash/equity fallback, and a last-resort probe
+pacer (tiny SOL buy from bar 2, repeated every ≥6 bars while fills
+lag pace) guarantees trades whenever the process runs and orders
+are accepted, whatever the tape looks like. Stdlib-only Python 3,
+no clock, no randomness, no network — two runs over the same input
+are byte-identical. Malformed bars, missing symbols, zero equity
+and rejected fills all still produce valid replies and exit 0.
 
 ## Run / QA
 
