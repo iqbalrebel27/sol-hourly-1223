@@ -376,8 +376,9 @@ def main():
     beat_tot = 0
     min_trades = 10 ** 9
     worst_dd = 0.0
-    print("%-16s %6s %10s %10s %6s %7s" % ("regime", "beat", "avgPnL",
-                                            "avgB&H", "trades", "worstDD"))
+    print("%-16s %6s %10s %10s %12s %7s" % ("regime", "beat", "avgPnL",
+                                            "avgB&H", "trades mn-av-mx",
+                                            "worstDD"))
     for regime in regimes:
         beat = 0
         pnls, bhs, trs, dds = [], [], [], []
@@ -394,9 +395,9 @@ def main():
             min_trades = min(min_trades, r1["trades"])
             worst_dd = max(worst_dd, r1["maxdd"])
         beat_tot += beat
-        print("%-16s %4d/6 %10.1f %10.1f %6d %6.1f%%" % (
+        print("%-16s %4d/6 %10.1f %10.1f %4d-%4.0f-%-4d %6.1f%%" % (
             regime, beat, sum(pnls) / 6, sum(bhs) / 6, min(trs),
-            100 * max(dds)))
+            sum(trs) / 6, max(trs), 100 * max(dds)))
     print("beat buy-and-hold %d/42" % beat_tot)
     bars = gen_path("crash-recovery", 99)
     rj1 = run_bot(bars, reject_first=True)

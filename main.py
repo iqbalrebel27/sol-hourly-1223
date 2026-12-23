@@ -4,22 +4,31 @@
 Three sleeves, all causal (no fitted schedule; the final 72h window does not
 exist yet when entries close):
 
-1. Lantern ladder (capitulation tranches): a name dislocated far below its
-   48h high that stops making lower lows and reclaims its short EMA is bought
-   in staged tranches -- the target may only climb a few percent of equity
-   per bar, and adding requires price to reclaim above the average entry.
-2. Compass rider (relative strength): names beating the basket median with
-   an efficient, near-high tape carry the uptrend participation sleeve;
-   pyramiding is allowed only into positions that are already paying.
-3. Keel ballast: SOL / JITOSOL / WETH at small weight, only while basket
-   breadth is positive; dead flat when breadth breaks (cash-first).
+1. Lantern ladder (capitulation tranches): only a deep dislocation
+   (<= -10% from the 48h high; far deeper while the whole basket is
+   still crashing) with decisive exhaustion -- higher low, positive
+   2-bar return, reclaim of the short EMA, low RSI -- earns size, in
+   staged tranches. A shallow dip earns a small capped tranche only
+   on a strong reclaim. Adding requires price back above the average
+   entry with confirmation; never average down.
+2. Compass rider (relative strength): decisive relative strength in
+   a basket that is itself rising (breadth + median momentum must
+   confirm) carries uptrend participation; pyramiding only into
+   positions that are already paying.
+3. Keel ballast: SOL / JITOSOL / WETH at small weight, only in a
+   genuinely broad, rising basket; dead flat otherwise (cash-first).
 
-A basket regime gate (breadth + median 24h momentum) scales total exposure
-from near-cash in a crash to near-full (four names at the 24.5% internal
-cap) in a broad confirmed uptrend. Exits: range-scaled stop, trailing
-profit lock, stale time stop, tiered equity brake, end-of-window taper,
-and a min-trades pacer. Anti-churn: per-symbol spacing, asymmetric
-rebalance bands, incumbency bonus.
+A basket regime gate (breadth + median 24h momentum) scales total
+exposure from near-cash in chop/down tape to near-full (four names
+at the 24.5% internal cap) in a broad confirmed uptrend; weak
+signals deploy only a sliver of the gate. Exits: tight range-scaled
+stop, early trailing profit lock, fast stale/no-snapback exit,
+tiered equity brake, end-of-window taper, and a min-trades pacer.
+Anti-churn is the core design constraint (churn bleed -- fees plus
+adverse selection on thin rotations -- is what kills this format):
+11-bar per-symbol spacing, wide asymmetric rebalance bands, strong
+incumbency bonus, and exit hysteresis for young/healthy positions,
+targeting roughly 20-45 trades per 72h window.
 
 Protocol: NDJSON on stdin/stdout. Reads hello / batch / done messages,
 replies {"type":"reply","seq":N,"orders":[...]} to every batch.
@@ -150,7 +159,7 @@ class Bot:
         self.closes = {}             # symbol -> [close prices, real units]
         self.lows = {}
         self.batch_count = 0
-        self.exposure = 0.30         # regime gate state (hysteresis)
+        self.exposure = 0.20         # regime gate state (hysteresis)
         self.peak_equity = 0.0
         self.brake = 1.0
         self.last_trade_bar = {}     # symbol -> internal bar of last order
@@ -390,6 +399,7 @@ class Bot:
             "hi24": hi24, "ret2": ret(2), "ret6": ret(6), "ret24": ret(24),
             "atr": atr, "er": er, "rsi": _rsi(xs),
             "disloc": last / hi48 - 1.0 if hi48 > 0 else 0.0,
+            "low": self.lows[name][-1] if self.lows.get(name) else last,
             "prev_low": self.lows[name][-2] if len(self.lows.get(name, [])) >= 2 else last,
             "prev_close": xs[-2],
         }
@@ -436,7 +446,7 @@ class Bot:
                     break
         if (bar < 2 or bar > TOTAL_BARS - 3
                 or self.fills_seen >= pace_needed
-                or bar - self.last_probe_bar < 6
+                or bar - self.last_probe_bar < 8
                 or len(orders) >= MAX_ORDERS
                 or (self.fills_seen > 0 and buy_names)):
             return orders
@@ -506,39 +516,45 @@ class Bot:
             self.probes.pop(name, None)
         self.held_prev = held
 
-        # ---- regime gate
+        # ---- regime gate (cash-first: only a broad, confirmed
+        # uptrend earns high exposure; anything ambiguous is mostly
+        # cash, because churn in chop/down tape is the dominant
+        # bleed -- fees plus adverse selection on every rotation)
         names = sorted(feats)
         breadth = sum(1 for n in names if feats[n]["last"] > feats[n]["ema18"]) / len(names)
         med24 = _median([feats[n]["ret24"] for n in names])
         med6 = _median([feats[n]["ret6"] for n in names])
         if breadth >= 0.70 and med24 > 0.02:
             gate = 0.97
-        elif breadth >= 0.55 and med24 > 0.0:
-            gate = 0.80
-        elif breadth >= 0.45:
-            gate = 0.55
-        elif breadth >= 0.30:
-            gate = 0.32
+        elif breadth >= 0.65 and med24 > 0.01:
+            gate = 0.68
+        elif breadth >= 0.55 and med24 > 0.005:
+            gate = 0.42
+        elif breadth >= 0.45 and med24 > 0.0:
+            gate = 0.22
         else:
-            gate = 0.15
+            gate = 0.08
         if med24 < -0.08 or med6 < -0.06:
-            gate = min(gate, 0.12)
+            gate = min(gate, 0.08)
         elif med24 < -0.04:
-            gate = min(gate, 0.30)
-        # hysteresis: exposure climbs slowly, cuts fast
+            gate = min(gate, 0.16)
+        # hysteresis: exposure climbs slowly, cuts fast -- except a
+        # fully confirmed broad uptrend, where lagging the gate for
+        # many bars forfeits the participation the gate exists for
         if gate > self.exposure:
-            self.exposure = min(gate, self.exposure + 0.35)
+            climb = 0.40 if gate >= 0.97 else 0.25
+            self.exposure = min(gate, self.exposure + climb)
         else:
             self.exposure = gate
 
-        # ---- equity brake
+        # ---- equity brake (earlier than v4: bleed compounds)
         self.peak_equity = max(self.peak_equity, equity)
         dd = 1.0 - equity / self.peak_equity if self.peak_equity > 0 else 0.0
-        if dd > 0.16:
+        if dd > 0.12:
             self.brake = 0.25
-        elif dd > 0.10:
+        elif dd > 0.07:
             self.brake = min(self.brake, 0.5)
-        elif dd < 0.04:
+        elif dd < 0.03:
             self.brake = 1.0
         exposure = self.exposure * self.brake
 
@@ -558,56 +574,83 @@ class Bot:
         for name in names:
             f = feats[name]
             credit = 0.0
-            # Lantern ladder: dislocation + exhaustion + reclaim, tiered
-            # so a shallower washout earns a small tranche instead of
-            # nothing (a quiet tape may never print -10% dislocations),
-            # while deep capitulation still dominates the credit pool.
+            # Lantern ladder: only a DEEP dislocation with decisive
+            # exhaustion earns real credit. A shallow dip (-7..-10%)
+            # earns a small capped tranche only on a strong reclaim
+            # (higher low + ret2 clearly positive + above EMA6 + low
+            # RSI); buying every -6% dip that is still falling is
+            # exactly the churn bleed this version removes.
             d = f["disloc"]
-            if d <= -0.06:
-                exhausted = (f["last"] > f["prev_low"] and f["ret2"] > -0.02
-                             and f["last"] >= f["prev_close"] * 0.995)
-                reclaim = f["last"] > f["ema6"] or f["rsi"] < 45.0
-                if exhausted and reclaim:
-                    depth = min(1.0, (-d - 0.04) / 0.20)
-                    snap = min(1.0, max(0.0, f["ret2"] + 0.01) / 0.05)
-                    credit += 0.22 + 1.35 * depth + 0.45 * snap
+            higher_low = f["low"] > f["prev_low"]
+            # systemic-crash guard: when the whole basket is still
+            # falling hard, a -10% dislocation is not capitulation,
+            # it is beta -- demand a much deeper washout and a
+            # decisive snapback before spending on it
+            if med6 < -0.04:
+                lantern_ok = d <= -0.20 and f["ret2"] > 0.01
+            elif med24 < -0.06:
+                lantern_ok = d <= -0.16 and f["ret2"] > 0.008
+            else:
+                lantern_ok = d <= -0.10
+            if lantern_ok:
+                exhausted = (higher_low and f["ret2"] > 0.0
+                             and f["last"] > f["ema6"]
+                             and f["last"] > f["prev_close"])
+                if exhausted and f["rsi"] <= 52.0:
+                    depth = min(1.0, (-d - 0.08) / 0.18)
+                    snap = min(1.0, max(0.0, f["ret2"]) / 0.04)
+                    credit += 0.55 + 1.50 * depth + 0.40 * snap
                     if f["rsi"] < 35.0:
                         credit += 0.25
-            # Compass rider: relative strength, efficient tape, near high;
-            # a moderate-RS tier earns small credit, strong RS full credit
+            elif d <= -0.07 and med24 > -0.04 and med6 > -0.03:
+                strong_reclaim = (higher_low and f["ret2"] > 0.01
+                                  and f["last"] > f["ema6"] * 1.003
+                                  and f["rsi"] <= 42.0)
+                if strong_reclaim:
+                    credit += 0.45
+            # Compass rider: only decisive relative strength in a
+            # basket that is itself rising. An RS "leader" inside a
+            # falling/choppy basket is usually just the next leg
+            # down, so breadth and median momentum must confirm.
             rs = f["ret24"] - med24
-            if (rs > 0.01 and f["er"] > 0.25 and f["ema6"] > f["ema18"]
-                    and f["last"] >= 0.965 * f["hi24"] and f["ret6"] > -0.01):
-                credit += 0.65 + min(1.1, rs * 6.0) + 0.5 * f["er"]
-            elif (rs > 0.005 and f["er"] > 0.18 and f["ema6"] > f["ema18"] * 0.998
-                    and f["last"] >= 0.95 * f["hi24"] and f["ret6"] > -0.015):
-                credit += 0.28 + min(0.5, rs * 6.0) + 0.3 * f["er"]
-            # Keel ballast: small credit from breadth 3/7 up, full only
-            # when breadth is genuinely positive (cash-first in a break)
-            if name in KEEL and f["last"] > f["ema18"]:
-                if breadth >= 0.70:
-                    credit += 0.62
-                elif breadth >= 0.50:
+            if (breadth >= 0.55 and med24 > 0.0 and rs > 0.025
+                    and f["er"] > 0.35 and f["ema6"] > f["ema18"] * 1.002
+                    and f["last"] >= 0.975 * f["hi24"] and f["ret6"] > 0.0):
+                credit += 0.70 + min(1.1, rs * 6.0) + 0.5 * f["er"]
+            elif (breadth >= 0.65 and med24 > 0.01 and rs > 0.015
+                    and f["er"] > 0.30 and f["ema6"] > f["ema18"]
+                    and f["last"] >= 0.97 * f["hi24"] and f["ret6"] > 0.0):
+                credit += 0.35 + min(0.5, rs * 6.0) + 0.3 * f["er"]
+            # Keel ballast: only in a genuinely broad, rising basket.
+            # Small always-on keel weight in chop is a slow bleed.
+            if (name in KEEL and f["last"] > f["ema18"]
+                    and f["ema6"] > f["ema18"] and med24 > 0.005):
+                if breadth >= 0.80:
+                    credit += 0.55
+                elif breadth >= 0.65:
                     credit += 0.38
-                elif breadth >= 0.40:
-                    credit += 0.20
             if credit > 0:
                 if name in held:
-                    credit *= 1.15  # incumbency bonus
+                    credit *= 1.30  # strong incumbency: no thin rotations
                 credits[name] = credit
 
         ranked = sorted(credits.items(), key=lambda kv: (-kv[1], kv[0]))
-        # concentrate when the gate is strong (four names near the cap beat
-        # six diluted ones in a broad uptrend); diversify when it is not
-        max_names = 4 if exposure >= 0.75 else MAX_NAMES
+        # concentrate: four names near the cap in a strong gate, at
+        # most five otherwise (six diluted names churn more)
+        max_names = 4 if exposure >= 0.65 else 5
         chosen = ranked[:max_names]
         total_credit = sum(c for _, c in chosen)
-        # Weak-credit tape (only tier-2 lantern/compass/keel scraps):
-        # deploy only part of the gate. Full gate exposure on scraps is
-        # how a quiet window bleeds fees; a real capitulation or RS
-        # leader (credit >= ~1.2) still gets the whole gate.
+        # Weak-credit tape: deploy only a sliver of the gate. Full
+        # gate exposure on scraps is how a quiet window bleeds; a
+        # real capitulation or RS leader (credit >= ~1.4) still
+        # gets the whole gate. A deep-lantern top credit also floors
+        # exposure so capitulation can be bought even while the
+        # basket gate is still shut -- but only in small tranches
+        # (see ladder step), never averaged down.
         if chosen:
-            exposure *= min(1.0, 0.35 + 0.65 * chosen[0][1] / 1.2)
+            exposure *= min(1.0, 0.20 + 0.80 * chosen[0][1] / 1.4)
+            if chosen[0][1] >= 1.4 and med24 > -0.06:
+                exposure = max(exposure, 0.32 * self.brake)
         targets = {}
         if total_credit > 0 and exposure > 0:
             for name, c in chosen:
@@ -631,15 +674,18 @@ class Bot:
                 continue
             last = f["last"]
             pnl = last / avg - 1.0
-            stop = max(0.04, min(0.09, 3.5 * f["atr"]))
+            stop = max(0.025, min(0.05, 2.2 * f["atr"]))
             age = bar - self.entry_bar.get(name, bar)
             peak = self.peak_since_entry.get(name, last)
             if pnl <= -stop:
                 forced_sell.add(name)
-            elif peak > avg * 1.06 and last < peak * 0.91:
-                forced_sell.add(name)          # trailing profit lock
-            elif age >= 28 and pnl < 0.01 and name not in credits:
+            elif peak > avg * 1.04 and last < peak * 0.95:
+                forced_sell.add(name)          # trailing profit lock, early
+            elif age >= 18 and pnl < 0.005 and name not in credits:
                 forced_sell.add(name)          # stale / no snapback
+            elif (age >= 9 and pnl < -0.015 and f["ret6"] < 0.0
+                    and name not in credits):
+                forced_sell.add(name)          # no snapback, still sinking
             elif name in self.probes and bar >= self.probes[name] \
                     and name not in credits:
                 forced_sell.add(name)          # pacer probe round-trip
@@ -664,40 +710,61 @@ class Bot:
                     sells.append((name, qty))
                 continue
             if tgt_w == 0.0 and qty > 0:
-                # exit hysteresis: a held name that merely fell out of the
-                # credit ranking but whose tape is still healthy is kept;
-                # selling and re-buying it would only pay the spread twice
-                healthy = f["last"] > f["ema18"] and f["ret6"] > -0.02
-                if healthy and breadth >= 0.40:
+                # exit hysteresis, strong: a held name that merely fell
+                # out of the credit ranking is kept while its tape is
+                # not broken, and any position younger than 12 bars is
+                # kept unless the basket tape itself breaks. Selling
+                # and re-buying on thin credit changes pays the spread
+                # and fee twice for no information.
+                age = bar - self.entry_bar.get(name, bar)
+                pnl = f["last"] / avg - 1.0 if avg > 0 else 0.0
+                broken = (f["last"] < f["ema18"] * 0.99
+                          and f["ret6"] < -0.03)
+                healthy = f["last"] > f["ema18"] * 0.995 and f["ret6"] > -0.03
+                if healthy and breadth >= 0.30:
+                    continue
+                if age < 12 and pnl > -0.03 and not (broken and breadth < 0.30):
                     continue
                 sells.append((name, qty))
                 continue
             delta = tgt_w - cur_w
-            spacing_ok = bar - self.last_trade_bar.get(name, -99) >= 6
+            since_trade = bar - self.last_trade_bar.get(name, -99)
+            # 11-bar spacing for entries/re-entries; pyramiding a
+            # held winner that has reclaimed above entry may add
+            # after 4 bars, so a small first tranche is not locked
+            # far below target for half the window in a real trend
+            spacing_ok = since_trade >= 11 or (
+                name in held and since_trade >= 4 and avg > 0
+                and f["last"] > avg * 1.01 and f["ret2"] > 0.0)
             if delta > 0:
-                # ladder: target climbs in tranches, adds need reclaim
-                step = 0.12 if name in held else (0.245 if exposure >= 0.75 else 0.20)
+                # ladder: first tranche is a small probe unless the
+                # gate is strong; adds are smaller still and require
+                # price back above average entry with confirmation
+                # (never average down, at any dislocation)
+                if name in held:
+                    step = 0.10 if exposure >= 0.65 else 0.07
+                else:
+                    step = 0.245 if exposure >= 0.65 else 0.10
                 add_w = min(delta, step)
-                if name in held and avg > 0 and f["last"] < avg * 1.005 \
-                        and f["disloc"] > -0.16:
-                    add_w = 0.0  # no averaging into a falling lantern
+                if name in held and avg > 0 and (
+                        f["last"] < avg * 1.01 or f["ret2"] <= 0.0):
+                    add_w = 0.0  # add only into a confirmed reclaim
                 if late and name not in held:
                     add_w = 0.0
-                # Anti-churn band for rebalancing an existing position.
-                # A first entry is exempt from the 5% band: when the
-                # regime gate is low the per-name target is legitimately
-                # under 5%, and cancelling every such buy is exactly how
-                # a bot ends a window with zero trades. First entries
-                # only need to clear a 1.5%-of-equity floor.
+                # Wide anti-churn bands: rebalancing an existing
+                # position needs a large gap; a first entry needs a
+                # meaningful 2.5%-of-equity floor (dust entries in a
+                # shut gate only bleed fees -- the probe pacer, not
+                # dust sleeve buys, carries the min-trades guardrail)
                 if cur_w > 0:
-                    if add_w < 0.05 or delta < 0.35 * max(tgt_w, 0.01):
+                    if add_w < 0.07 or delta < 0.50 * max(tgt_w, 0.01):
                         add_w = 0.0
-                elif add_w < 0.015:
+                elif add_w < 0.025:
                     add_w = 0.0
                 if add_w > 0 and spacing_ok:
                     buys.append((name, add_w * equity))
             elif delta < 0 and qty > 0:
-                if -delta > 0.07 and -delta > 0.40 * cur_w:
+                if -delta > 0.10 and -delta > 0.55 * cur_w:
                     frac = min(1.0, -delta / cur_w) if cur_w > 0 else 1.0
                     sells.append((name, qty * frac))
 
@@ -710,7 +777,7 @@ class Bot:
         # of equity, so its cost/risk is negligible either way.
         pace_needed = min(12, 2 + bar // 6)
         if (bar >= 12 and self.fills_seen < pace_needed
-                and not self.probes and bar - self.last_probe_bar >= 6
+                and not self.probes and bar - self.last_probe_bar >= 8
                 and not (TOTAL_BARS - 8 <= bar < TOTAL_BARS)):
             cands = [n for n in names if n not in held and n not in targets
                      and bar - self.last_trade_bar.get(n, -99) >= 4]

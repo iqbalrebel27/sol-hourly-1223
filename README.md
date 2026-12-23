@@ -12,27 +12,31 @@ to a dev schedule — every rule reacts only to bars already seen.
 
 ## Strategy: three sleeves behind a regime gate
 
-1. **Lantern ladder (capitulation tranches)** — a name dislocated ≥10%
-   below its 48h high that stops making lower lows and reclaims its
-   short EMA is bought in staged tranches. The target may only climb a
-   few percent of equity per bar, and adding requires price to reclaim
-   above the average entry (no averaging into a falling lantern).
-   Credit scales with dislocation depth and early snapback speed.
-2. **Compass rider (relative strength)** — names beating the basket
-   median 24h return with an efficient tape (efficiency ratio), EMA6
-   above EMA18, and price near the 24h high carry uptrend
-   participation. Pyramiding only into positions already paying.
-3. **Keel ballast** — SOL / JITOSOL / WETH at small weight, only while
-   basket breadth is positive; dead flat when breadth breaks.
+1. **Lantern ladder (capitulation tranches)** — only a deep
+   dislocation (≥10% below its 48h high; far deeper while the whole
+   basket is still crashing) with decisive exhaustion — higher low,
+   positive 2-bar return, short-EMA reclaim, low RSI — earns size,
+   in staged tranches. A shallow dip earns a small capped tranche
+   only on a strong reclaim. Adding requires price back above the
+   average entry with confirmation; never average down.
+2. **Compass rider (relative strength)** — decisive relative
+   strength in a basket that is itself rising (breadth and median
+   momentum must confirm) carries uptrend participation. Pyramiding
+   only into positions already paying.
+3. **Keel ballast** — SOL / JITOSOL / WETH at small weight, only in
+   a genuinely broad, rising basket; dead flat otherwise.
 
 A basket regime gate (breadth above EMA18 + median 24h/6h momentum)
-scales total exposure from near-cash in a crash to near-full — four
-names at the 24.5% internal cap — in a broad confirmed uptrend.
-Exposure climbs gradually and cuts fast. Exits: range-scaled stop,
-trailing profit lock, stale time stop, tiered equity brake,
-end-of-window taper, and a min-trades pacer for the ≥8-trade
-guardrail. Anti-churn: per-symbol spacing, asymmetric rebalance
-bands, incumbency bonus, exit hysteresis for healthy held names.
+scales total exposure from near-cash in chop/down tape to near-full
+— four names at the 24.5% internal cap — in a broad confirmed
+uptrend; weak signals deploy only a sliver of the gate. Exposure
+climbs gradually and cuts fast. Exits: tight range-scaled stop,
+early trailing profit lock, fast stale/no-snapback exit, tiered
+equity brake, end-of-window taper, and a min-trades pacer for the
+≥8-trade guardrail. Anti-churn is the core constraint: 11-bar
+per-symbol spacing, wide asymmetric rebalance bands, strong
+incumbency bonus, exit hysteresis for young/healthy positions —
+targeting roughly 20–45 trades per 72h window instead of churn.
 
 ## Protocol
 
