@@ -74,7 +74,33 @@ def gen_path(regime, seed):
     return bars
 
 
-def run_bot(bars, reject_first=False):
+def calm_path(drift, vol, seed=1):
+    """Low-volatility tape: quiet flat / slow bleed / slow grind up.
+
+    The main regimes use 1.1-3.0% hourly vol; a real quiet 72h window
+    can be far calmer, which is exactly where strict credit thresholds
+    could starve a bot of trades. drift applies to trading bars only.
+    """
+    rng = random.Random("calm-%s-%s-%d" % (drift, vol, seed))
+    total = WARMUP + BARS
+    prices = {s: [START[s]] for s in SYMBOLS}
+    for t in range(1, total):
+        shock = rng.gauss(0, vol * 0.5)
+        for s in SYMBOLS:
+            r = (drift if t >= WARMUP else 0.0) + shock + rng.gauss(0, vol)
+            prices[s].append(prices[s][-1] * math.exp(r))
+    bars = []
+    for t in range(total):
+        row = {}
+        for s in SYMBOLS:
+            c = prices[s][t]
+            o = prices[s][t - 1] if t > 0 else c
+            row[s] = (o, max(o, c) * 1.001, min(o, c) * 0.999, c)
+        bars.append(row)
+    return bars
+
+
+def run_bot(bars, reject_first=False, seq_offset=0, seq_timestamp=False):
     proc = subprocess.Popen([sys.executable, "main.py"], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, text=True)
     log = []
@@ -173,7 +199,8 @@ def run_bot(bars, reject_first=False):
                                "c": int(c * PRICE_SCALE)})
         eq = equity_at(t)
         equity_curve.append(eq)
-        send({"type": "batch", "seq": seq, "bars": batch_bars,
+        wire_seq = (1767225600 + seq * 3600) if seq_timestamp else seq + seq_offset
+        send({"type": "batch", "seq": wire_seq, "bars": batch_bars,
               "fills": fills,
               "account": {"cash": int(cash), "equity": int(eq),
                           "positions": {s: {"qty": int(q),
@@ -182,9 +209,22 @@ def run_bot(bars, reject_first=False):
         line = proc.stdout.readline()
         log.append(("out", line.strip()))
         reply = json.loads(line)
-        assert reply["type"] == "reply" and reply["seq"] == seq, reply
+        assert reply["type"] == "reply" and reply["seq"] == wire_seq, reply
         orders = reply["orders"]
-        assert len(orders) <= 16, orders
+        assert len(orders) <= 10, orders  # internal cap (harness: 16)
+        buy_total = 0
+        for od in orders:
+            assert od["symbol"] in SYMBOLS, od
+            assert od["max_slippage_bps"] <= 100, od
+            if od["side"] == "buy":
+                assert isinstance(od["notional_quote_units"], int), od
+                assert od["notional_quote_units"] >= 1_000_000, od
+                # per-name cap: a single buy never exceeds 24.5% of equity
+                assert od["notional_quote_units"] <= 0.245 * eq + 1, od
+                buy_total += od["notional_quote_units"]
+            else:
+                assert isinstance(od["qty"], int) and od["qty"] > 0, od
+        assert buy_total <= cash + 1, (buy_total, cash)
         pending = orders
     # final flatten at last close
     t = WARMUP + BARS - 1
@@ -257,6 +297,7 @@ def main():
                "melt-dump", "flat", "chop"]
     seeds = range(6)
     det_ok = det_tot = 0
+    beat_tot = 0
     min_trades = 10 ** 9
     worst_dd = 0.0
     print("%-16s %6s %10s %10s %6s %7s" % ("regime", "beat", "avgPnL",
@@ -276,14 +317,41 @@ def main():
             trs.append(r1["trades"]); dds.append(r1["maxdd"])
             min_trades = min(min_trades, r1["trades"])
             worst_dd = max(worst_dd, r1["maxdd"])
+        beat_tot += beat
         print("%-16s %4d/6 %10.1f %10.1f %6d %6.1f%%" % (
             regime, beat, sum(pnls) / 6, sum(bhs) / 6, min(trs),
             100 * max(dds)))
+    print("beat buy-and-hold %d/42" % beat_tot)
     bars = gen_path("crash-recovery", 99)
     rj1 = run_bot(bars, reject_first=True)
     rj2 = run_bot(bars, reject_first=True)
     print("reject-first: deterministic=%s trades=%d dd=%.1f%% pnl=%.1f" % (
         rj1["log"] == rj2["log"], rj1["trades"], 100 * rj1["maxdd"], rj1["pnl"]))
+    # seq must be irrelevant to strategy time: warmup-offset and
+    # timestamp seqs trade exactly like seq 0..71 (regression test for
+    # the zero-trades dev failure, where raw-seq late/pacer logic
+    # blocked every fresh buy when seq started at/after bar 66)
+    for label, kw in [("seq+168", {"seq_offset": 168}),
+                      ("seq+1000", {"seq_offset": 1000}),
+                      ("seq=timestamp", {"seq_timestamp": True})]:
+        r = run_bot(gen_path("crash-recovery", 0), **kw)
+        print("%-14s trades=%d dd=%.1f%% pnl=%.1f" % (
+            label, r["trades"], 100 * r["maxdd"], r["pnl"]))
+        assert r["trades"] >= 12, (label, r)
+    # calm low-vol tapes: min-trades guardrail must hold even when no
+    # sleeve credit is dramatic (flat, slow bleed, slow grind)
+    for label, drift, vol in [("calm-flat", 0.0, 0.003),
+                              ("calm-down", -0.001, 0.003),
+                              ("calm-bleed", -0.002, 0.002),
+                              ("calm-up", 0.001, 0.003)]:
+        trs, dds, pnls = [], [], []
+        for seed in range(4):
+            r = run_bot(calm_path(drift, vol, seed))
+            trs.append(r["trades"]); dds.append(r["maxdd"]); pnls.append(r["pnl"])
+        print("%-14s min_trades=%d worst_dd=%.1f%% avg_pnl=%.1f" % (
+            label, min(trs), 100 * max(dds), sum(pnls) / len(pnls)))
+        assert min(trs) >= 12, (label, trs)
+        assert max(dds) <= 0.25, (label, dds)
     e_ok, e_tot = edge_tests()
     print("determinism %d/%d  min_trades %d  worst_dd %.1f%%  edge %d/%d" % (
         det_ok, det_tot, min_trades, 100 * worst_dd, e_ok, e_tot))
