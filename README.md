@@ -19,26 +19,24 @@ to a dev schedule — every rule reacts only to bars already seen.
    in staged tranches. A shallow dip earns a small capped tranche
    only on a strong reclaim. Adding requires price back above the
    average entry with confirmation; never average down.
-2. **Compass rider (relative strength + broad-trend participation)**
-   — decisive relative strength in a basket that is itself rising
-   carries uptrend participation, and in a confirmed broad trend
-   (or a decisive post-washout recovery turn) any name whose own
-   trend is intact earns credit too: when everything rises
-   together, relative strength is small by construction. Pyramiding
+2. **Compass rider (relative strength)** — decisive relative
+   strength in a basket that is itself rising (breadth and median
+   momentum must confirm) carries uptrend participation. Pyramiding
    only into positions already paying.
 3. **Keel ballast** — SOL / JITOSOL / WETH at small weight, only in
    a genuinely broad, rising basket; dead flat otherwise.
 
-A basket regime gate (breadth above EMA18 + median 6h/24h momentum,
-two-horizon confirmation plus a recovery-turn rule) scales total
-exposure from near-cash in chop/down tape to near-full
-— four names at the 24.5% internal cap — in a broad confirmed
-uptrend; weak signals deploy only a sliver of the gate. Exposure
-climbs briskly toward a confirmed gate and cuts fast on a break.
-Exits: tight range-scaled stop,
-early trailing profit lock, fast failed-entry/stale exit, tiered
-equity brake, end-of-window taper, and a min-trades pacer for the
-≥8-trade guardrail. Anti-churn is the core constraint: 11-bar
+A basket regime gate (breadth above EMA18 + median 24h momentum,
+capped early by a fast 6h basket slide) scales total exposure from
+near-cash in chop/down tape to near-full — four names at the 24.5%
+internal cap — in a broad confirmed uptrend; weak signals deploy
+only a sliver of the gate, and a first entry must clear a
+5%-of-equity floor so dust tranches never pay round-trip fees.
+Exposure climbs gradually and cuts fast. Exits: tight range-scaled
+stop, early trailing profit lock, fast stale/no-snapback exit,
+tiered equity brake (half-size from 5% drawdown), end-of-window
+taper, and a min-trades pacer for the ≥8-trade guardrail.
+Anti-churn is the core constraint: 11-bar
 per-symbol spacing, wide asymmetric rebalance bands, strong
 incumbency bonus, exit hysteresis for young/healthy positions —
 targeting roughly 20–45 trades per 72h window instead of churn.
